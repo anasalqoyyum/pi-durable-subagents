@@ -22,8 +22,8 @@
     "format:check": "oxfmt --check ."
   },
   "dependencies": {
-    "@earendil-works/chord": "1.0.0",
-    "@earendil-works/pi-durable": "1.0.0"
+    "@earendil-works/chord": "^1.0.0",
+    "@earendil-works/pi-durable": "^1.0.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

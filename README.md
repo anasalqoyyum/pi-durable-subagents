@@ -12,7 +12,31 @@ Built on [`@earendil-works/pi-durable`](https://www.npmjs.com/package/@earendil-
 
 ## Installation
 
-Requires Node.js **22.19 or later**, a working pi installation, and configured model credentials. Git is required only for worktree isolation. The package pins Durable and Chord to 1.0.0 and has been tested with pi 1.0.0.
+Requires Node.js **22.19 or later**, a working pi installation, and configured model credentials. Git is required for GitHub installation and worktree isolation. Tested with Durable, Chord, and pi 1.0.0. Durable and Chord accept compatible `1.x` updates; the lockfile records the versions used for development.
+
+### Install from GitHub
+
+```sh
+pi install git:github.com/anasalqoyyum/pi-durable-subagents
+```
+
+Pi clones the repository, installs its runtime dependencies, and registers the extension in your personal configuration. No manual clone or npm command is needed. Restart pi or run `/reload` after installation.
+
+To install for one project instead:
+
+```sh
+pi install --local git:github.com/anasalqoyyum/pi-durable-subagents
+```
+
+Project installations load after you trust the project. To update an installed copy:
+
+```sh
+pi update git:github.com/anasalqoyyum/pi-durable-subagents
+```
+
+Pi also accepts `https://github.com/anasalqoyyum/pi-durable-subagents` as the source. `github@anasalqoyyum/pi-durable-subagents` is not a supported Pi source format.
+
+### Install a local checkout
 
 From a checkout of this repository:
 
@@ -266,6 +290,14 @@ npm run lint
 npm run format:check
 npm test
 ```
+
+To refresh Durable and Chord within their compatible version ranges, run:
+
+```sh
+npm update @earendil-works/chord @earendil-works/pi-durable
+```
+
+Run the checks above and commit the updated lockfile after an update.
 
 The tests cover persistence, crash recovery, cancellation, tool replay, steering, role configuration, worktree ownership, reporting, terminal UI, SDK session changes, and installed-CLI loading. They use a local faux model provider and run sequentially. The CLI test requires `pi` on your PATH. Regression tests include deliberately symlinked storage, saved-capability authorization, tree navigation, wait-only cancellation, failed queued inputs, independent foreground completion, and transient delivery and observer failures.
 

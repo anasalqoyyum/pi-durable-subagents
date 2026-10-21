@@ -940,3 +940,119 @@ test('session start rebuilds the Agent description from the session cwd', async 
     await f.cleanup();
   }
 });
+
+test('/agents model and thinking set session defaults, persist with --save, and rank below role frontmatter', async () => {
+  const f = await fixture({
+    agents: {
+      pinned: '---\nname: pinned\nmodel: faux/faux-1\nthinking: off\ntools: [read]\n---\nPinned.',
+    },
+  });
+
+  try {
+    const runner = f.runtime.session.extensionRunner;
+    const notices: string[] = [];
+    const footers: (string | undefined)[] = [];
+    const answers: string[] = [];
+    runner.setUIContext(
+      {
+        ...runner.getUIContext(),
+        notify: (message: string) => notices.push(message),
+        select: async (_title: string, options: string[]) => {
+          const answer = answers.shift();
+
+          assert.ok(answer && options.includes(answer), `unexpected option ${answer}`);
+
+          return answer;
+        },
+        setStatus: (key: string, value: string | undefined) => {
+          if (key === 'durable-subagents-status') footers.push(value);
+        },
+      },
+      'rpc',
+    );
+    const command = (input: string) => f.runtime.session.prompt(`/agents ${input}`);
+
+    // The fixture authorizes writes, so that footer segment always precedes the model setting.
+    const expected = (settings?: string) =>
+      `subagents: writes allowed${settings ? ` · ${settings}` : ''}`;
+
+    const childModels: string[] = [];
+
+    const config = async (role: string) => {
+      f.faux.setResponses([
+        fauxAssistantMessage(
+          fauxToolCall('Agent', {
+            prompt: 'task',
+            description: 'task',
+            subagent_type: role,
+            run_in_background: false,
+          }),
+          { stopReason: 'toolUse' },
+        ),
+        (_request, _options, _state, model) => {
+          childModels.push(`${model.provider}/${model.id}`);
+
+          return fauxAssistantMessage('child answer');
+        },
+        fauxAssistantMessage('parent done'),
+      ]);
+      await f.runtime.session.prompt('Delegate');
+
+      return f.runtime.session.getLastAssistantText();
+    };
+
+    await command('model faux/faux-1');
+    assert.match(notices.at(-1)!, /model faux\/faux-1/);
+    assert.equal(footers.at(-1), expected('model faux/faux-1'));
+    await command('thinking off');
+    assert.equal(footers.at(-1), expected('model faux/faux-1, thinking off'));
+    assert.equal(await config('general-purpose'), 'parent done');
+    // The setting reaches the child itself, not only the launch call.
+    assert.equal(childModels.at(-1), 'faux/faux-1');
+    // Command failures surface through the extension error channel, not as prompt rejections.
+    await command('model not/a-model');
+    assert.match(f.errors.at(-1)!, /Unknown or ambiguous model/);
+    await command('thinking extreme');
+    assert.match(f.errors.at(-1)!, /Unsupported thinking level/);
+    assert.equal(footers.at(-1), expected('model faux/faux-1, thinking off'));
+    await command('model reset');
+    assert.equal(footers.at(-1), expected('thinking off'));
+    await command('model faux/faux-1 --save');
+    assert.match(notices.at(-1)!, /\(saved\)/);
+    assert.deepEqual(
+      JSON.parse(await readFile(join(f.directory, 'durable-subagents', 'config.json'), 'utf8')),
+      { model: 'faux/faux-1' },
+    );
+    await f.runtime.session.reload();
+    assert.equal(footers.at(-1), expected('model faux/faux-1, thinking off'));
+    // `reset` clears the session override, so the saved default still applies.
+    await command('model reset');
+    assert.equal(footers.at(-1), expected('model faux/faux-1, thinking off'));
+    assert.deepEqual(
+      JSON.parse(await readFile(join(f.directory, 'durable-subagents', 'config.json'), 'utf8')),
+      { model: 'faux/faux-1' },
+    );
+    // The bare command fails in a UI-less context but must not reach the saved file.
+    const before = f.errors.length;
+    await command('model reset --save');
+    assert.equal(f.errors.length, before, 'AFTER-RESET-SAVE ' + JSON.stringify(f.errors));
+    assert.equal(
+      await readFile(join(f.directory, 'durable-subagents', 'config.json'), 'utf8'),
+      '{}\n',
+    );
+    await command('model faux/faux-1');
+    assert.equal(await config('pinned'), 'parent done');
+    // The picker offers available models plus a reset row, then the thinking levels.
+    answers.push('faux/faux-1', 'Reset to defaults');
+    await command('config');
+    assert.equal(footers.at(-1), expected('model faux/faux-1, thinking off'));
+    // Only the two rejected values errored; every other command succeeded.
+    assert.deepEqual(f.errors, [
+      'Unknown or ambiguous model not/a-model. Use provider/modelId from /agents config.',
+      'Unsupported thinking level: extreme',
+      'Usage: /agents model [MODEL|reset] [--save], /agents thinking [LEVEL|reset] [--save], /agents config',
+    ]);
+  } finally {
+    await f.cleanup();
+  }
+});

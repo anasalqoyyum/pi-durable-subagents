@@ -9,7 +9,7 @@ import {
 import { LiveDoc } from '@earendil-works/pi-durable';
 import { modelsFromPi } from './models.ts';
 import { context, openRuntime, type Runtime } from './runtime.ts';
-import { loadRoles, resolveConfiguration } from './configuration.ts';
+import { loadRoles, resolveConfiguration, thinking, thoughts } from './configuration.ts';
 import {
   policyEntrySchema,
   policyEntryType,
@@ -17,6 +17,16 @@ import {
   requiresSavedWriteAuthorization,
 } from './policy.ts';
 import { reportDelivery } from './reports.ts';
+import {
+  describeSettings,
+  effectiveSettings,
+  readSavedSettings,
+  settingsEntrySchema,
+  settingsEntryType,
+  writeSavedSettings,
+  type ModelSettings,
+  type SettingsEntry,
+} from './settings.ts';
 import { worktreeServices } from './worktrees.ts';
 import { createFleetUI, type FleetUI } from './ui.ts';
 import type { AgentRecord, Result } from './state.ts';
@@ -99,6 +109,8 @@ export default function durableSubagents(pi: ExtensionAPI) {
   let unsubscribe: (() => void) | undefined;
   let initializing: Promise<void> | undefined;
   let allowWriteChildren = false;
+  let sessionSettings: SettingsEntry = {};
+  let savedSettings: ModelSettings = {};
   let project = process.cwd();
 
   const failures = (message: string, ctx: ExtensionContext) => ctx.ui.notify(message, 'error');
@@ -192,12 +204,65 @@ export default function durableSubagents(pi: ExtensionAPI) {
   const writePolicyReason = (role: string) =>
     `Subagent role "${role}" can write files and was not authorized. Implement the work in the parent, or ask the user to run /agents implement on to allow write-capable subagents for this session.`;
 
-  const showWritePolicy = (ctx: ExtensionContext) => {
+  const subagentSettings = () => effectiveSettings(sessionSettings, savedSettings);
+
+  const showStatus = (ctx: ExtensionContext) => {
     if (!ctx.hasUI) return;
+
+    const settings = subagentSettings();
+
+    const parts = [
+      allowWriteChildren ? 'writes allowed' : undefined,
+      settings.model || settings.thinking ? describeSettings(settings) : undefined,
+    ].filter(Boolean);
+
     ctx.ui.setStatus(
-      'durable-subagents-policy',
-      allowWriteChildren ? 'subagents: writes allowed' : undefined,
+      'durable-subagents-status',
+      parts.length ? `subagents: ${parts.join(' · ')}` : undefined,
     );
+  };
+
+  const restoreSettings = (ctx: ExtensionContext) => {
+    sessionSettings = {};
+
+    for (const entry of ctx.sessionManager.getBranch()) {
+      if (entry.type !== 'custom' || entry.customType !== settingsEntryType) continue;
+
+      if (Check(settingsEntrySchema, entry.data)) sessionSettings = entry.data;
+    }
+
+    const saved = readSavedSettings(getAgentDir());
+
+    savedSettings = saved.settings;
+
+    if (saved.error) failures(saved.error, ctx);
+    showStatus(ctx);
+  };
+
+  const updateSettings = (change: SettingsEntry, ctx: ExtensionContext, persist: boolean) => {
+    sessionSettings = { ...sessionSettings, ...change };
+    pi.appendEntry(settingsEntryType, sessionSettings);
+
+    if (persist) {
+      const merged = { ...savedSettings };
+
+      if (change.model !== undefined) {
+        if (change.model === null) delete merged.model;
+        else merged.model = change.model;
+      }
+
+      if (change.thinking !== undefined) {
+        if (change.thinking === null) delete merged.thinking;
+        else merged.thinking = change.thinking;
+      }
+
+      writeSavedSettings(getAgentDir(), merged);
+      savedSettings = merged;
+    }
+
+    showStatus(ctx);
+
+    return subagentSettings();
   };
 
   const restoreWritePolicy = (ctx: ExtensionContext) => {
@@ -209,23 +274,27 @@ export default function durableSubagents(pi: ExtensionAPI) {
       if (Check(policyEntrySchema, entry.data)) allowWriteChildren = entry.data.allowWrites;
     }
 
-    showWritePolicy(ctx);
+    showStatus(ctx);
   };
 
   const setWritePolicy = (allow: boolean, ctx: ExtensionContext) => {
     allowWriteChildren = allow;
     pi.appendEntry(policyEntryType, { allowWrites: allow });
-    showWritePolicy(ctx);
+    showStatus(ctx);
   };
 
   pi.on('session_start', async (_event, ctx) => {
     project = ctx.cwd;
     await close();
     restoreWritePolicy(ctx);
+    restoreSettings(ctx);
     await initialize(ctx);
     pi.setActiveTools(pi.getActiveTools());
   });
-  pi.on('session_tree', (_event, ctx) => restoreWritePolicy(ctx));
+  pi.on('session_tree', (_event, ctx) => {
+    restoreWritePolicy(ctx);
+    restoreSettings(ctx);
+  });
   pi.on('session_shutdown', close);
   pi.on('message_end', async () => {
     await delivery?.flush();
@@ -357,6 +426,7 @@ export default function durableSubagents(pi: ExtensionAPI) {
           registry: ctx.modelRegistry,
           model: args.model,
           thinking: args.thinking,
+          defaults: subagentSettings(),
           isolation: args.isolation,
           history: args.inherit_context
             ? JSON.stringify(ctx.sessionManager.buildContextEntries())
@@ -528,14 +598,111 @@ export default function durableSubagents(pi: ExtensionAPI) {
       };
     },
   });
+  const modelLabel = (model: { provider: string; id: string }) => `${model.provider}/${model.id}`;
+
+  const matchModel = (requested: string, ctx: ExtensionContext) => {
+    const matches = ctx.modelRegistry
+      .getAll()
+      .filter((model) => requested === model.id || requested === modelLabel(model));
+
+    const model =
+      matches.find((candidate) => candidate.provider === ctx.model?.provider) ??
+      (matches.length === 1 ? matches[0] : undefined);
+
+    if (!model)
+      throw new Error(
+        `Unknown or ambiguous model ${requested}. Use provider/modelId from /agents config.`,
+      );
+
+    return model;
+  };
+
+  const settingsUsage =
+    'Usage: /agents model [MODEL|reset] [--save], /agents thinking [LEVEL|reset] [--save], /agents config';
+
+  const setSetting = (
+    key: 'model' | 'thinking',
+    raw: string,
+    ctx: ExtensionContext,
+    persist: boolean,
+  ) => {
+    const value = raw === 'reset' ? null : raw;
+
+    if (value === null) {
+      const settings = updateSettings({ [key]: null }, ctx, persist);
+
+      ctx.ui.notify(
+        `Subagent ${describeSettings(settings) || 'defaults'}${persist ? ' (saved)' : ''}`,
+        'info',
+      );
+
+      return;
+    }
+
+    if (key === 'model') {
+      const model = matchModel(value, ctx);
+      const settings = updateSettings({ model: modelLabel(model) }, ctx, persist);
+
+      ctx.ui.notify(
+        `Subagent ${describeSettings(settings) || 'defaults'}${persist ? ' (saved)' : ''}`,
+        'info',
+      );
+
+      return;
+    }
+
+    thinking(value);
+    const settings = updateSettings({ thinking: value }, ctx, persist);
+
+    ctx.ui.notify(
+      `Subagent ${describeSettings(settings) || 'defaults'}${persist ? ' (saved)' : ''}`,
+      'info',
+    );
+  };
+
+  const pickSettings = async (ctx: ExtensionContext) => {
+    const available = ctx.modelRegistry.getAvailable();
+    const options = available.map(modelLabel);
+    const current = subagentSettings();
+    const reset = 'Reset to defaults';
+
+    if (options.length) {
+      const choice = await ctx.ui.select(
+        `Subagent model (currently ${current.model ?? 'default'})`,
+        [...options, reset],
+      );
+
+      if (choice === undefined) return;
+
+      if (choice === reset) {
+        updateSettings({ model: null }, ctx, false);
+      } else {
+        const model = matchModel(choice, ctx);
+
+        updateSettings({ model: modelLabel(model) }, ctx, false);
+      }
+    }
+
+    const level = await ctx.ui.select(
+      `Subagent thinking (currently ${subagentSettings().thinking ?? 'default'})`,
+      [...thoughts, reset],
+    );
+
+    if (level === undefined) return;
+    updateSettings({ thinking: level === reset ? null : level }, ctx, false);
+    ctx.ui.notify(`Subagent ${describeSettings(subagentSettings()) || 'defaults'}`, 'info');
+  };
+
   pi.registerCommand('agents', {
     description:
-      'Durable agents for this parent session. /agents [id], /agents implement on|off, /agents stop ID, /agents cleanup ID PATH',
+      'Durable agents for this parent session. /agents [id], /agents implement on|off, /agents model|thinking [VALUE|reset] [--save], /agents config, /agents stop ID, /agents cleanup ID PATH',
     async handler(args, ctx) {
       const input = args.trim();
+      const persist = input.endsWith(' --save');
+      const command = (persist ? input.slice(0, -7) : input).trim();
 
-      if (input === 'implement on' || input === 'implement off') {
-        const allow = input === 'implement on';
+      if (command === 'implement on' || command === 'implement off') {
+        const allow = command === 'implement on';
 
         setWritePolicy(allow, ctx);
         ctx.ui.notify(
@@ -548,20 +715,51 @@ export default function durableSubagents(pi: ExtensionAPI) {
         return;
       }
 
+      if (command === 'config') {
+        if (!ctx.hasUI) throw new Error(settingsUsage);
+        await pickSettings(ctx);
+
+        return;
+      }
+
+      for (const key of ['model', 'thinking'] as const) {
+        if (command === key) {
+          const settings = subagentSettings();
+
+          ctx.ui.notify(
+            `Subagent ${describeSettings(settings) || 'defaults'}. Set with /agents ${key} ${key === 'model' ? 'provider/modelId' : 'LEVEL'}${key === 'model' ? `\nAvailable: ${ctx.modelRegistry.getAvailable().map(modelLabel).join(', ') || 'none'}` : `\nLevels: ${thoughts.join(', ')}`}`,
+            'info',
+          );
+
+          return;
+        }
+
+        if (command.startsWith(`${key} `)) {
+          setSetting(key, command.slice(key.length + 1).trim(), ctx, persist);
+
+          return;
+        }
+      }
+
+      if (persist) throw new Error(settingsUsage);
+
       await ready(ctx);
 
-      if (input.startsWith('stop ')) {
-        await runtime!.stop(input.slice(5));
+      if (command.startsWith('stop ')) {
+        await runtime!.stop(command.slice(5));
         ctx.ui.notify('Agent stopped', 'info');
 
         return;
       }
 
-      if (input.startsWith('cleanup ')) {
-        const split = input.indexOf(' ', 8);
+      if (command.startsWith('cleanup ')) {
+        const split = command.indexOf(' ', 8);
 
         if (split < 0) throw new Error('Usage: /agents cleanup ID EXACT_PATH');
-        ctx.ui.notify(await cleanup(input.slice(8, split), input.slice(split + 1), ctx), 'info');
+        ctx.ui.notify(
+          await cleanup(command.slice(8, split), command.slice(split + 1), ctx),
+          'info',
+        );
 
         return;
       }
@@ -575,7 +773,7 @@ export default function durableSubagents(pi: ExtensionAPI) {
         return;
       }
 
-      if (input) await ui.inspect((await runtime!.get(input)).id);
+      if (command) await ui.inspect((await runtime!.get(command)).id);
       else await ui.overview();
     },
   });

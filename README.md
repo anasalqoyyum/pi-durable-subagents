@@ -91,14 +91,17 @@ Prompts should include the task and constraints the child needs. Parent conversa
 
 ## Commands and inspector
 
-| Command                                 | Action                                                                                      |
-| --------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `/agents`                               | Open the full overview for this parent session.                                             |
-| `/agents ID_OR_NAME`                    | Open a child's inspector.                                                                   |
-| `/agents stop ID_OR_NAME`               | Stop active work and queued requests; keep the transcript and worktree.                     |
-| `/agents implement on`                  | Allow write-capable launches and model-issued continuations in the current session history. |
-| `/agents implement off`                 | Restore the authorization prompt for those calls.                                           |
-| `/agents cleanup ID_OR_NAME EXACT_PATH` | Remove a clean, owned, idle worktree after confirmation.                                    |
+| Command                                    | Action                                                                                      |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| `/agents`                                  | Open the full overview for this parent session.                                             |
+| `/agents ID_OR_NAME`                       | Open a child's inspector.                                                                   |
+| `/agents stop ID_OR_NAME`                  | Stop active work and queued requests; keep the transcript and worktree.                     |
+| `/agents implement on`                     | Allow write-capable launches and model-issued continuations in the current session history. |
+| `/agents implement off`                    | Restore the authorization prompt for those calls.                                           |
+| `/agents model [MODEL\|reset] [--save]`    | Set the subagent model for this session, or save it for future sessions.                    |
+| `/agents thinking [LEVEL\|reset] [--save]` | Set the subagent thinking level the same way.                                               |
+| `/agents config`                           | Pick the subagent model and thinking level from the available models.                       |
+| `/agents cleanup ID_OR_NAME EXACT_PATH`    | Remove a clean, owned, idle worktree after confirmation.                                    |
 
 Ctrl+Alt+A also opens the overview. With an empty editor, press Down or Left to select `main`, then Up/Down to select a child and Enter to inspect it. Esc returns to the editor. Typing returns to the editor without losing the typed key. Navigation does not intercept dialogs or nonempty prompts.
 
@@ -188,13 +191,31 @@ Model and thinking settings are selected independently, in this order:
 
 1. Explicit `model` and `thinking` arguments on the `Agent` call.
 2. The selected role's frontmatter.
-3. The extension's defaults: `gpt-6-luna` with `max` thinking for parents whose model ID starts with `gpt-`; otherwise the parent's model and thinking level.
+3. The `/agents model` and `/agents thinking` settings, session or saved.
+4. The extension's defaults: `gpt-6-luna` with `max` thinking for parents whose model ID starts with `gpt-`; otherwise the parent's model and thinking level.
 
-The GPT default is hard-coded. If that model is unavailable for your account, specify a supported model and thinking level in the call or role definition. The extension reports an error rather than silently choosing a different model.
+A role that pins a model keeps it, since the role file is the more deliberate statement. Use `/agents model reset` to fall back to the extension default when a role has no model of its own.
+
+The GPT default is hard-coded. If that model is unavailable for your account, specify a supported model and thinking level in the call, the role definition, or `/agents model` and `/agents thinking`. The extension reports an error rather than silently choosing a different model.
 
 Use `provider/modelId` for an unambiguous selection. A bare exact model ID prefers the parent's provider. The selected model must be available for your credentials and support the requested thinking level. Deferred model requests are unsupported.
 
-A child saves its model, thinking, instructions, tool list, history, and working directory at creation. Continuing it uses that saved configuration. Changing a role file does not change an existing child's tools or instructions.
+A child saves its model, thinking, instructions, tool list, history, and working directory at creation. Continuing it uses that saved configuration. Changing a role file does not change an existing child's tools or instructions, and neither does changing a subagent setting; only new children pick it up.
+
+### Subagent model settings
+
+```
+/agents model                      Show the current model and the available ones
+/agents model provider/modelId     Use that model for new children this session
+/agents model provider/modelId --save   Also save it for future sessions
+/agents model reset                Drop the setting and fall back to the role or default
+/agents thinking high              Set the thinking level the same way
+/agents config                     Pick model and thinking interactively
+```
+
+Session settings are stored in the session history, so they survive `/reload` and `/tree` navigation like `/agents implement on`. `--save` writes `~/.pi/agent/durable-subagents/config.json`; that file applies to every project and every future session. A saved value loads silently, and a malformed file is reported without blocking the extension. `reset` clears the session override, so a saved default applies again until you reset it with `--save` too.
+
+The footer shows the active model setting next to the write policy when either is set.
 
 ## Permissions and safety
 

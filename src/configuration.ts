@@ -22,7 +22,7 @@ const ruleFrontmatter = Type.Object({ paths: Type.Optional(stringList) });
 
 const availableTools = ['read', 'write', 'edit', 'bash'];
 
-const thoughts = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
+export const thoughts = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 
 export function thinking(value: string): ModelThinkingLevel {
   const found = thoughts.find((level) => level === value);
@@ -233,6 +233,8 @@ export async function resolveConfiguration(input: {
   agentDir?: string;
   model?: string;
   thinking?: string;
+  // Session or saved defaults, ranked below the role's own frontmatter.
+  defaults?: { model?: string; thinking?: string };
   history?: string;
   isolation?: 'off' | 'worktree';
 }): Promise<ResolvedConfiguration> {
@@ -260,6 +262,7 @@ export async function resolveConfiguration(input: {
   const requested =
     input.model ??
     role.model ??
+    input.defaults?.model ??
     (gptParent ? 'gpt-6-luna' : `${input.parentModel.provider}/${input.parentModel.id}`);
 
   const matches = input.registry
@@ -277,7 +280,12 @@ export async function resolveConfiguration(input: {
 
   const level =
     input.thinking === undefined
-      ? (role.thinking ?? (gptParent ? 'max' : input.parentThinking))
+      ? (role.thinking ??
+        (input.defaults?.thinking === undefined
+          ? gptParent
+            ? 'max'
+            : input.parentThinking
+          : thinking(input.defaults.thinking)))
       : thinking(input.thinking);
 
   if (!getSupportedThinkingLevels(model).includes(level))

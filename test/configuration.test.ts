@@ -194,6 +194,59 @@ test('role provenance and project approval parse without coercion', async () => 
   }
 });
 
+test('session defaults rank below role frontmatter and above the built-in policy', async () => {
+  const f = await fixture();
+
+  try {
+    const pinned = await resolveConfiguration({
+      ...f.input,
+      defaults: { model: 'faux/faux-1', thinking: 'off' },
+    });
+
+    assert.equal(pinned.model.modelId, 'faux-1');
+    assert.equal(pinned.thinking, 'off');
+    await assert.rejects(
+      resolveConfiguration({ ...f.input, defaults: { model: 'faux/faux-1' } }),
+      /does not support thinking max/,
+    );
+
+    await writeFile(
+      join(f.agentDir, 'agents', 'pinned.md'),
+      '---\nname: pinned\nmodel: gpt-6-luna\nthinking: high\ntools: read\n---\nPinned',
+    );
+
+    const role = await resolveConfiguration({
+      ...f.input,
+      role: 'pinned',
+      defaults: { model: 'faux/faux-1', thinking: 'off' },
+    });
+
+    assert.equal(role.model.modelId, 'gpt-6-luna');
+    assert.equal(role.thinking, 'high');
+
+    const request = await resolveConfiguration({
+      ...f.input,
+      role: 'pinned',
+      model: 'faux/faux-1',
+      thinking: 'off',
+      defaults: { model: 'gpt-6-luna', thinking: 'max' },
+    });
+
+    assert.equal(request.model.modelId, 'faux-1');
+    assert.equal(request.thinking, 'off');
+    await assert.rejects(
+      resolveConfiguration({ ...f.input, defaults: { thinking: 'extreme' } }),
+      /Unsupported thinking level/,
+    );
+    await assert.rejects(
+      resolveConfiguration({ ...f.input, defaults: { model: 'missing' } }),
+      /unavailable/,
+    );
+  } finally {
+    await rm(f.directory, { recursive: true, force: true });
+  }
+});
+
 test('instructions load independently of history, realpath deduplication, override precedence and supported path rules', async () => {
   const f = await fixture();
 

@@ -32,12 +32,12 @@ async function fixture() {
     thinkingLevelMap: { max: 'max' },
   };
 
-  const policy = { ...parentModel, id: 'gpt-6-luna' };
+  const alternate = { ...parentModel, id: 'alternate' };
 
   const registry = {
-    getAll: () => [parentModel, policy, faux.getModel()],
+    getAll: () => [parentModel, alternate, faux.getModel()],
     getApiKeyAndHeaders: async () => ({ ok: true as const }),
-    getAvailableOfType: async () => [parentModel, policy, faux.getModel()],
+    getAvailableOfType: async () => [parentModel, alternate, faux.getModel()],
   };
 
   const input = {
@@ -52,13 +52,33 @@ async function fixture() {
   return { directory, project, agentDir, faux, registry, input };
 }
 
-test('project role overrides user role; request overrides frontmatter; GPT policy, unavailable models and credentials fail clearly', async () => {
+test('inherits the GPT parent model and thinking unless each setting is overridden', async () => {
   const f = await fixture();
 
   try {
-    const config = await resolveConfiguration(f.input);
-    assert.equal(config.model.modelId, 'gpt-6-luna');
-    assert.equal(config.thinking, 'max');
+    const inherited = await resolveConfiguration(f.input);
+    assert.deepEqual(inherited.model, {
+      provider: f.input.parentModel.provider,
+      modelId: f.input.parentModel.id,
+    });
+    assert.equal(inherited.thinking, f.input.parentThinking);
+
+    const thinkingOnly = await resolveConfiguration({ ...f.input, thinking: 'low' });
+    assert.deepEqual(thinkingOnly.model, inherited.model);
+    assert.equal(thinkingOnly.thinking, 'low');
+
+    const modelOnly = await resolveConfiguration({ ...f.input, model: 'alternate' });
+    assert.equal(modelOnly.model.modelId, 'alternate');
+    assert.equal(modelOnly.thinking, inherited.thinking);
+  } finally {
+    await rm(f.directory, { recursive: true, force: true });
+  }
+});
+
+test('project role overrides user role; requests override frontmatter; model and auth errors are explicit', async () => {
+  const f = await fixture();
+
+  try {
     await writeFile(
       join(f.agentDir, 'agents', 'custom.md'),
       '---\nname: custom\nmodel: faux/faux-1\nthinking: off\ntools: read\n---\nUser role',
@@ -76,12 +96,12 @@ test('project role overrides user role; request overrides frontmatter; GPT polic
     const requested = await resolveConfiguration({
       ...f.input,
       role: 'custom',
-      model: 'gpt-6-luna',
+      model: 'alternate',
       thinking: 'max',
     });
 
     assert.equal(requested.thinking, 'max');
-    assert.equal(requested.model.modelId, 'gpt-6-luna');
+    assert.equal(requested.model.modelId, 'alternate');
     await assert.rejects(resolveConfiguration({ ...f.input, model: 'missing' }), /unavailable/);
     await assert.rejects(
       resolveConfiguration({
@@ -194,7 +214,7 @@ test('role provenance and project approval parse without coercion', async () => 
   }
 });
 
-test('session defaults rank below role frontmatter and above the built-in policy', async () => {
+test('session defaults rank below role frontmatter and above parent settings', async () => {
   const f = await fixture();
 
   try {
@@ -207,12 +227,12 @@ test('session defaults rank below role frontmatter and above the built-in policy
     assert.equal(pinned.thinking, 'off');
     await assert.rejects(
       resolveConfiguration({ ...f.input, defaults: { model: 'faux/faux-1' } }),
-      /does not support thinking max/,
+      /does not support thinking high/,
     );
 
     await writeFile(
       join(f.agentDir, 'agents', 'pinned.md'),
-      '---\nname: pinned\nmodel: gpt-6-luna\nthinking: high\ntools: read\n---\nPinned',
+      '---\nname: pinned\nmodel: alternate\nthinking: high\ntools: read\n---\nPinned',
     );
 
     const role = await resolveConfiguration({
@@ -221,7 +241,7 @@ test('session defaults rank below role frontmatter and above the built-in policy
       defaults: { model: 'faux/faux-1', thinking: 'off' },
     });
 
-    assert.equal(role.model.modelId, 'gpt-6-luna');
+    assert.equal(role.model.modelId, 'alternate');
     assert.equal(role.thinking, 'high');
 
     const request = await resolveConfiguration({
@@ -229,7 +249,7 @@ test('session defaults rank below role frontmatter and above the built-in policy
       role: 'pinned',
       model: 'faux/faux-1',
       thinking: 'off',
-      defaults: { model: 'gpt-6-luna', thinking: 'max' },
+      defaults: { model: 'alternate', thinking: 'max' },
     });
 
     assert.equal(request.model.modelId, 'faux-1');

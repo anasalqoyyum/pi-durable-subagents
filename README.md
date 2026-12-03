@@ -192,13 +192,9 @@ Model and thinking settings are selected independently, in this order:
 1. Explicit `model` and `thinking` arguments on the `Agent` call.
 2. The selected role's frontmatter.
 3. The `/agents model` and `/agents thinking` settings, session or saved.
-4. The extension's defaults: `gpt-6-luna` with `max` thinking for parents whose model ID starts with `gpt-`; otherwise the parent's model and thinking level.
+4. The parent session's current model and thinking level.
 
-A role that pins a model keeps it, since the role file is the more deliberate statement. Use `/agents model reset` to fall back to the extension default when a role has no model of its own.
-
-The GPT default is hard-coded. If that model is unavailable for your account, specify a supported model and thinking level in the call, the role definition, or `/agents model` and `/agents thinking`. The extension reports an error rather than silently choosing a different model.
-
-Use `provider/modelId` for an unambiguous selection. A bare exact model ID prefers the parent's provider. The selected model must be available for your credentials and support the requested thinking level. Deferred model requests are unsupported.
+Use `provider/modelId` for an unambiguous selection. A bare exact model ID prefers the parent's provider. If you override the model and it does not support the inherited thinking level, set a supported thinking level too. The extension reports an error if the selected model or thinking level is unavailable. Deferred model requests are unsupported.
 
 A child saves its model, thinking, instructions, tool list, history, and working directory at creation. Continuing it uses that saved configuration. Changing a role file does not change an existing child's tools or instructions, and neither does changing a subagent setting; only new children pick it up.
 
@@ -331,13 +327,13 @@ npm run format
 
 Oxlint uses the vendored rules under `tools/oxlint/anti-slop/`. Oxfmt uses two-space indentation and a 100-column print width. See [the vendored rules' upstream notes](tools/oxlint/anti-slop/UPSTREAM.md) for their source and checksums.
 
-The optional live check makes a billable model request through your configured pi credentials:
+The optional live check makes a billable request through your configured Pi credentials. Set `MODEL` to a `provider/modelId` and `THINKING` to a level that model supports:
 
 ```sh
-npm run test:live
+npm run test:live -- "$MODEL" "$THINKING"
 ```
 
-It requests `DURABLE_OK` from `openai/gpt-6-luna` at `max` thinking, limits output to 512 tokens, and deletes its temporary database afterward. It is not part of `npm test`.
+It requests `DURABLE_OK`, limits output to 512 tokens, and deletes its temporary database afterward. It is not part of `npm test`.
 
 ## License
 

@@ -3,18 +3,38 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ModelRuntime, ModelRegistry } from '@earendil-works/pi-coding-agent';
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai';
 import { BACKGROUND_CONTEXT } from '@earendil-works/chord/context';
 import { AssistantEntry, createRegistry, Harness } from '@earendil-works/pi-durable';
 import { openNodeSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/node';
+import { thinking } from '../src/configuration.ts';
 import { modelsFromPi } from '../src/models.ts';
+
+const usage = 'Usage: npm run test:live -- <provider/modelId> <thinking>';
+
+const [modelName, effort] = process.argv.slice(2);
+
+if (modelName === '--help') {
+  console.log(usage);
+  process.exit(0);
+}
+
+assert.ok(modelName && effort && process.argv.length === 4, usage);
+
+const thinkingLevel = thinking(effort);
 
 const runtime = await ModelRuntime.create({ refreshOnCreate: false });
 
 const registry = new ModelRegistry(runtime);
 
-const model = registry.find('openai', 'gpt-6-luna');
+const model = registry.getAll().find((model) => `${model.provider}/${model.id}` === modelName);
 
-assert.ok(model, 'Policy model openai/gpt-6-luna is unavailable');
+assert.ok(model, `Model ${modelName} is unavailable`);
+
+assert.ok(
+  getSupportedThinkingLevels(model).includes(thinkingLevel),
+  `${modelName} does not support thinking ${thinkingLevel}`,
+);
 
 const auth = await registry.getApiKeyAndHeaders(model);
 
@@ -52,7 +72,7 @@ try {
       ownership: { kind: 'ownerless' },
       agent: {
         model: { provider: model.provider, modelId: model.id },
-        thinkingLevel: 'max',
+        thinkingLevel,
         tools: [],
         instructions: 'Reply exactly DURABLE_OK. Do not use tools.',
       },
@@ -81,7 +101,7 @@ try {
 
   assert.equal(text?.trim(), 'DURABLE_OK');
   console.log(
-    `Durable child passed using ${model.provider}/${model.id}, max effort, and Pi's existing credential runtime. Root ${root.id}; child ${child.id}.`,
+    `Durable child passed using ${modelName} at ${thinkingLevel} thinking. Root ${root.id}; child ${child.id}.`,
   );
 } finally {
   await harness.close(context);

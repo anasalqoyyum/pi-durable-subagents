@@ -257,13 +257,12 @@ export async function resolveConfiguration(input: {
     role.tools.some((tool) => tool === 'edit' || tool === 'write')
   )
     throw new Error(`${role.name} cannot have write or edit tools`);
-  const gptParent = input.parentModel.id.startsWith('gpt-');
 
   const requested =
     input.model ??
     role.model ??
     input.defaults?.model ??
-    (gptParent ? 'gpt-6-luna' : `${input.parentModel.provider}/${input.parentModel.id}`);
+    `${input.parentModel.provider}/${input.parentModel.id}`;
 
   const matches = input.registry
     .getAll()
@@ -275,16 +274,14 @@ export async function resolveConfiguration(input: {
 
   if (!model)
     throw new Error(
-      `Explicit or policy model unavailable or ambiguous: ${requested}. Use provider/modelId.`,
+      `Selected model is unavailable or ambiguous: ${requested}. Use provider/modelId.`,
     );
 
   const level =
     input.thinking === undefined
       ? (role.thinking ??
         (input.defaults?.thinking === undefined
-          ? gptParent
-            ? 'max'
-            : input.parentThinking
+          ? input.parentThinking
           : thinking(input.defaults.thinking)))
       : thinking(input.thinking);
 
